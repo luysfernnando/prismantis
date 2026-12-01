@@ -1,6 +1,6 @@
 # Tool output: quiet and rows
 
-`toolOutput` picks how much of a call shows. The default, `full`, is what Claude Code shows. `quiet`, set in `/config` or as `"toolOutput": "quiet"` in `settings.json`, shows what Claude did, not what it read. `rows` is `quiet` with nothing under a call that worked. Needs `toolRows` on.
+`toolOutput` picks how much of a call shows. The default, `full`, is what Claude Code shows. `quiet`, set in `/config` or as `"toolOutput": "quiet"` in `settings.json`, shows what Claude did, not what it read. `rows` is `quiet` with nothing under a call that worked. `turn` hides every call of an assistant turn behind one line. Needs `toolRows` on.
 
 ## quiet
 
@@ -24,6 +24,15 @@ These stay as in `quiet`:
 - A failed call shows the last real line of its error, and a refused call its full reason.
 - An expanded call, and the ctrl+o transcript, show the whole result.
 - Background, image and interrupted shell results are left to Claude Code.
+
+## turn
+
+`turn`, set as `"toolOutput": "turn"`, takes `quiet` further for a whole assistant turn, the span from your prompt to the next:
+
+- Every call row, group and result of the turn is hidden. The first call's place draws one muted line, `5 actions · 2 edits · 1 failed`, which grows as the turn goes on.
+- A failed call is never hidden: its row and the last real line of its error stay, and it counts in the `failed` part of the line.
+- A message from another agent or session (`Message from @Explore`, a peer `SendMessage`) folds to one muted row.
+- ctrl+o shows everything, as in `quiet`. A call the session transcript does not hold, such as a subagent's, draws as in `quiet`.
 
 ## What counts as read-only
 

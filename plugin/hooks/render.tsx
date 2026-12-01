@@ -16,6 +16,8 @@ import { schemaLook, schemaOf } from './schema-table'
 import { compareLook, compareOf } from './compare-table'
 import { apiLook, apiOf } from './api-table'
 import { kvLook, kvOf } from './kv-table'
+import { activityParts } from './turn'
+import type { TurnCall } from './turn'
 import { groupEdge, groupHeavy, groupLook, groupOf, groupRows } from './group-table'
 import type { Group } from './group-table'
 import { testReport } from './test-report'
@@ -2983,6 +2985,21 @@ const quietToolGroup = (el: ElementTable, style: Style, calls: readonly (ToolRow
       {results}
     </el.Box>
   )
+}
+
+export const renderActivityLine = (el: ElementTable, style: Style, calls: readonly TurnCall[], failedIds: ReadonlySet<string>, columns = DEFAULT_COLUMNS): RenderElement => {
+  const { text, failed } = activityParts(calls, failedIds)
+  return toolLayout(el, style, columns, failed ? `${text} · ${failed}` : text, failed ? style.theme.codeFlag : style.theme.number, false, (
+    <el.Text wrap="truncate-end" dimColor={toolDim(style)}>
+      {text}
+      {failed ? <el.Text color={style.theme.codeFlag}>{` · ${failed}`}</el.Text> : null}
+    </el.Text>
+  ))
+}
+
+export const renderPeerRow = (el: ElementTable, style: Style, from: string | undefined, columns = DEFAULT_COLUMNS): RenderElement => {
+  const label = from ? `Message from @${from}` : 'Message from another agent'
+  return toolLayout(el, style, columns, label, style.theme.codeComment, false, <el.Text wrap="truncate-end" dimColor>{label}</el.Text>)
 }
 
 export const renderToolGroup = (el: ElementTable, style: Style, calls: readonly (ToolRow & { output?: unknown })[], isActive: boolean, columns = DEFAULT_COLUMNS): RenderElement => {

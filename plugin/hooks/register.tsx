@@ -13,6 +13,9 @@ import { drawDiagrams } from './mermaid'
 import type { CopyButton, DrawPaste, Fold, Hues, TerminalEnv } from './render'
 import { MARK, bashEdits, lineCount, drawMath, drawsHyperlinks, editNotes, fileLinkRoot, fileRoot, hasShellOutput, instanceKey, isReadOnlyCall, leftToEngine, markerRoom, mirrored, noteTip, pasteLang, pathsToProbe, toolPathsToProbe, remember, rememberCall, renderBashEdits, renderBlocks, renderDiffCard, renderExpandedCall, renderFailure, renderReply, renderShellResult, renderToolGroup, renderToolRow, renderTurnDuration, renderUserPrompt, replyRoom, replyStyleFor, takesClickableMarks, takesEditorLinks, takesHttpLinks, takesMonoText, withoutBashEdits } from './render'
 import type { SetupStep } from './help'
+import { activityText, turnsOf } from './turn'
+import type { Turn } from './turn'
+import { renderActivityLine, renderPeerRow } from './render'
 import { ESSENTIAL_STEPS, HINT, ISSUE_HINT, NARROW_PANE, narrowHint, SETUP_DONE, SETUP_ESSENTIALS_DONE, SETUP_MORE, SETUP_PANE_KEYS, SETUP_PANE_OPENED, THEME_PREVIEW, findSetup, helpText, languageShowcase, rtlShowcaseText, setupParts, setupSteps, setupText, showcaseText } from './help'
 import { PRESET_NAMES } from './presets'
 import { desktopLook } from './desktop'
@@ -24,6 +27,40 @@ import type { Terminal } from './rtl'
 import { ROW_MARK_TEXT, TERMINALS, hasRtl, opensLatin } from './rtl'
 
 const HINTED_ORIGINS = ['composer', 'bridge', 'plugin'] as const satisfies readonly PromptOrigin['kind'][]
+
+const PEER_ORIGINS = new Set<string>(['peer', 'peer-send-message', 'projects-relay', 'coordinator'])
+type TurnState = { index: Map<string, Turn>; missed: Map<string, number>; failed: Set<string>; drawn: Map<string, string> }
+
+const turnOf = async ($: EngineInterface, st: TurnState, id: string): Promise<Turn | undefined> => {
+  const known = st.index.get(id)
+  if (known) return known
+  const now = await $.clock.now()
+  const missed = st.missed.get(id)
+  if (missed !== undefined && now - missed < 1000) return undefined
+  const found = await $.session.messages().catch(() => undefined)
+  if (found && !('deny' in found)) st.index = turnsOf(found)
+  const turn = st.index.get(id)
+  if (turn) st.missed.delete(id)
+  else {
+    st.missed.set(id, now)
+    if (st.missed.size > 500) st.missed.delete(st.missed.keys().next().value!)
+  }
+  return turn
+}
+
+const quietTurn = async ($: EngineInterface, st: TurnState, on: boolean, props: object, id: string, failed: boolean): Promise<Turn | undefined> => {
+  if (!on || expandedRow(props)) return undefined
+  if (failed) st.failed.add(id)
+  const turn = await turnOf($, st, id)
+  if (turn && st.drawn.has(turn.head) && st.drawn.get(turn.head) !== activityText(turn.calls, st.failed)) $.clock.after(0, () => $.ui.invalidate('ui.render'))
+  return turn
+}
+
+const turnLine = ($: EngineInterface, st: TurnState, e: { viewport?: { columns?: number } } & Parameters<EngineInterface['ui']['resolve']>[0], turn: Turn, style: Style): RenderElement => {
+  st.drawn.set(turn.head, activityText(turn.calls, st.failed))
+  if (st.drawn.size > 500) st.drawn.delete(st.drawn.keys().next().value!)
+  return renderActivityLine($.ui.resolve(e), style, turn.calls, st.failed, e.viewport?.columns)
+}
 
 const takesHint = (origin: PromptOrigin): boolean => HINTED_ORIGINS.some(kind => kind === origin.kind)
 
@@ -848,6 +885,9 @@ export const register: Register = (on, options) => {
     shellCommands.set(id, command)
     if (shellCommands.size > 500) shellCommands.delete(shellCommands.keys().next().value!)
   }
+  const turnMode = style.toolOutput === 'turn'
+  const turns: TurnState = { index: new Map(), missed: new Map(), failed: new Set(), drawn: new Map() }
+  const failedSeen = turns.failed
   let firstEdit: string | undefined
   if (options.toolRows !== false) {
     on('ui.render', { component: 'ToolGroup', ...here }, async ($, e, next) => {
@@ -858,21 +898,44 @@ export const register: Register = (on, options) => {
         for (const call of e.props.calls) if (call.tool_use_id) rememberCall(expandedCalls, call.tool_use_id, 500)
         return next(e)
       }
-      const dotDark = await darkDot($, style, groupRunning(e.props))
-      const drawn = forSurface(style, e, await linkReach($, probes, style))
-      return renderToolGroup($.ui.resolve(e), { ...(await withFound($, pathChecks, drawn, toolPathsToProbe(drawn, e.props.calls.map(call => call.input)))), dotDark }, e.props.calls, e.props.isActive, e.viewport?.columns)
+      const ids = e.props.calls.flatMap(call => (call.tool_use_id ? [call.tool_use_id] : []))
+      const failed = e.props.calls.some(call => call.isErrored)
+      for (const call of e.props.calls) if (call.isErrored && call.tool_use_id) failedSeen.add(call.tool_use_id)
+      const turn = ids.length ? await quietTurn($, turns, turnMode, e.props, ids[0]!, failed) : undefined
+      const group = async () => {
+        const dotDark = await darkDot($, style, groupRunning(e.props))
+        const drawn = forSurface(style, e, await linkReach($, probes, style))
+        return renderToolGroup($.ui.resolve(e), { ...(await withFound($, pathChecks, drawn, toolPathsToProbe(drawn, e.props.calls.map(call => call.input)))), dotDark }, e.props.calls, e.props.isActive, e.viewport?.columns)
+      }
+      if (!turn) return group()
+      const el = $.ui.resolve(e)
+      const line = ids.includes(turn.head) ? turnLine($, turns, e, turn, style) : null
+      if (!failed) return line ?? <el.Box display="none" />
+      return line ? <el.Box flexDirection="column">{line}{await group()}</el.Box> : group()
     })
     on('ui.render', { component: 'ToolUse', ...here }, async ($, e, next) => {
       await locate($, style)
       noteCommand(e.props.tool_use_id, e.props.tool, e.props.input)
       if (quiet && isReadOnlyCall(e.props.tool, e.props.input)) rememberCall(readOnlyCalls, e.props.tool_use_id)
-      const dotDark = await darkDot($, style, e.props.isRunning)
-      const drawn = forSurface(style, e, await linkReach($, probes, style))
-      const grouped = expandedCalls.has(e.props.tool_use_id)
-      if (!grouped && !expandedRow(e.props)) return renderToolRow($.ui.resolve(e), { ...(await withFound($, pathChecks, drawn, toolPathsToProbe(drawn, [e.props.input]))), dotDark }, e.props, e.viewport?.columns)
-      return renderExpandedCall($.ui.resolve(e), { ...style, dotDark }, e.props, grouped, e.viewport?.columns) ?? next(e)
+      const turn = await quietTurn($, turns, turnMode, e.props, e.props.tool_use_id, e.props.isErrored)
+      const call = async () => {
+        const dotDark = await darkDot($, style, e.props.isRunning)
+        const drawn = forSurface(style, e, await linkReach($, probes, style))
+        const grouped = expandedCalls.has(e.props.tool_use_id)
+        if (!grouped && !expandedRow(e.props)) return renderToolRow($.ui.resolve(e), { ...(await withFound($, pathChecks, drawn, toolPathsToProbe(drawn, [e.props.input]))), dotDark }, e.props, e.viewport?.columns)
+        return renderExpandedCall($.ui.resolve(e), { ...style, dotDark }, e.props, grouped, e.viewport?.columns) ?? next(e)
+      }
+      if (!turn) return call()
+      const el = $.ui.resolve(e)
+      const line = turn.head === e.props.tool_use_id ? turnLine($, turns, e, turn, style) : null
+      if (!e.props.isErrored) return line ?? <el.Box display="none" />
+      return line ? <el.Box flexDirection="column">{line}{await call()}</el.Box> : call()
     })
     on('ui.render', { component: 'ToolResult', ...here }, async ($, e, next) => {
+      if (turnMode && !e.props.isErrored && (await quietTurn($, turns, turnMode, e.props, e.props.tool_use_id, false))) {
+        const { Box } = $.ui.resolve(e)
+        return <Box display="none" />
+      }
       const cards = (): Style => ({ ...style, pressPreview: e.surface === 'terminal' })
       if ((e.props.tool === 'Edit' || e.props.tool === 'Write') && !e.props.isErrored) return (await fileCard($, $.ui.resolve(e), e.props.output, e.props.tool_use_id, style, probes, cards, e.viewport?.columns)) ?? next(e)
       const edits = e.props.tool === 'Bash' && !e.props.isErrored ? bashEdits(e.props.output) : undefined
@@ -987,7 +1050,7 @@ export const register: Register = (on, options) => {
     }
   })
 
-  on('session.compact', async ($, e, next) => {
+  on('session.compact', async (_$, e, next) => {
     const result = await next(e)
     if (e.agentId === undefined && e.trigger !== 'precompute' && !('skip' in (result ?? {}))) hintDue = true
     return result
@@ -1070,6 +1133,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'UserMessage', ...here }, async ($, e, next) => {
     const kind = e.props.origin.kind
     const own = kind === 'composer' || kind === 'bridge' || ((kind === 'unclassified' || kind === 'sdk') && !e.props.from && !e.props.task)
+    if (!own && turnMode && !e.props.isExpanded && (e.props.from || PEER_ORIGINS.has(kind))) return renderPeerRow($.ui.resolve(e), style, e.props.from?.name, e.viewport?.columns)
     if (!own) return next(e)
     const at = style.clock === 'off' ? undefined : sentAt(await read($, sent), e.props.text, await firstDrawn($, e.requestId))
     const time = at === undefined ? undefined : clockText(at, await $.clock.now(), style.clock)

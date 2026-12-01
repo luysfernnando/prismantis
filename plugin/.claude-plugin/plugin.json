@@ -207,9 +207,9 @@
     "toolOutput": {
       "type": "string",
       "title": "Tool output",
-      "description": "How much of a tool call shows. full: what Claude Code shows. quiet: rows say in plain words what a call did, reads, searches and listings show only their row, other shell commands show their first lines, edits keep their diff, a failed call shows the last line of its error, and a refused call its full reason. rows: quiet, but a call that worked shows only its row, shell output included; edits keep their diff and failures their reason. Needs toolRows on.",
+      "description": "How much of a tool call shows. full: what Claude Code shows. quiet: rows say in plain words what a call did, reads, searches and listings show only their row, other shell commands show their first lines, edits keep their diff, a failed call shows the last line of its error, and a refused call its full reason. rows: quiet, but a call that worked shows only its row, shell output included; edits keep their diff and failures their reason. turn: every call of an assistant turn is hidden behind one muted line such as 5 actions · 2 edits · 1 failed, failures and their reasons stay, messages from other agents fold to one row, and ctrl+o shows everything. Needs toolRows on.",
       "default": "full",
-      "options": ["full", "quiet", "rows"]
+      "options": ["full", "quiet", "rows", "turn"]
     },
     "taskStyle": {
       "type": "string",

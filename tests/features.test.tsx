@@ -3679,3 +3679,60 @@ test('in the ctrl+o transcript a non-shell row still goes to the engine whole', 
   expect(await row.find({ type: 'Text', text: /^engine$/ })).toBeDefined()
   await row.unmount()
 })
+
+const turnRows = (on: On, failed: readonly string[] = []) => {
+  mock.clock(on, { now: 0 })
+  on('session.messages', () => ({
+    value: [
+      { role: 'user' as const, text: 'fix it', toolUses: [] },
+      {
+        role: 'assistant' as const,
+        text: '',
+        toolUses: ['t-1', 't-2', 't-3'].map((id, i) => ({ tool_use_id: id, tool: i === 1 ? 'Edit' : 'Bash', input: {}, ...(failed.includes(id) ? { isError: true as const } : {}) })),
+      },
+    ],
+  }))
+}
+
+test('toolOutput turn draws one activity line on the first call of a turn and hides the rest', { options: { toolOutput: 'turn', toolStyle: 'classic' } }, async ($, on) => {
+  engine(on)
+  turnRows(on)
+  const head = await $.ui.mount({ plugin: 'prismantis', surface: 'terminal', component: 'ToolUse', props: call('Bash', { command: 'make' }, 't-1') })
+  expect(await head.find({ type: 'Text', text: /^3 actions · 1 edit$/ })).toBeDefined()
+  const rest = await $.ui.mount({ plugin: 'prismantis', surface: 'terminal', component: 'ToolUse', props: call('Edit', { file_path: 'a.ts' }, 't-2') })
+  expect(await rest.find({ type: 'Text' })).toBeUndefined()
+  const [, res] = result('Bash', { command: 'make' }, 't-3')
+  const out = await $.ui.mount(res)
+  expect(await out.find({ type: 'Text' })).toBeUndefined()
+  await out.unmount()
+  await rest.unmount()
+  await head.unmount()
+})
+
+test('toolOutput turn keeps a failed call visible and counts it', { options: { toolOutput: 'turn', toolStyle: 'classic' } }, async ($, on) => {
+  engine(on)
+  turnRows(on, ['t-3'])
+  const failed = { ...call('Bash', { command: 'cat missing.txt' }, 't-3'), isErrored: true, output: 'Exit code 1\ncat: missing.txt: No such file or directory' }
+  const row = await $.ui.mount({ plugin: 'prismantis', surface: 'terminal', component: 'ToolUse', props: failed })
+  expect(await row.find({ type: 'Text', text: /^Read missing\.txt/ })).toBeDefined()
+  await row.unmount()
+  const out = await $.ui.mount({ plugin: 'prismantis', surface: 'terminal', component: 'ToolResult', props: { tool_use_id: 't-3', tool: 'Bash', output: failed.output, isErrored: true } })
+  expect(await out.find({ type: 'Text', text: /No such file or directory$/ })).toBeDefined()
+  await out.unmount()
+})
+
+test('toolOutput turn leaves the ctrl+o transcript to the full row', { options: { toolOutput: 'turn', toolStyle: 'classic' } }, async ($, on) => {
+  engine(on)
+  turnRows(on)
+  const row = await $.ui.mount({ plugin: 'prismantis', surface: 'terminal', component: 'ToolUse', props: { ...call('Edit', { file_path: 'a.ts' }, 't-2'), isExpanded: true } })
+  expect(await row.find({ type: 'Text' })).toBeDefined()
+  await row.unmount()
+})
+
+test('toolOutput turn folds a message from another agent into one muted row', { options: { toolOutput: 'turn', toolStyle: 'classic' } }, async ($, on) => {
+  engine(on)
+  const ui = await $.ui.mount({ plugin: 'prismantis', component: 'UserMessage' as const, props: { text: 'long peer text', origin: { kind: 'peer' } as never, from: { name: 'Explore' } as never, isExpanded: false }, viewport: { columns: 80, rows: 10 }, surface: 'terminal' as const })
+  expect(await ui.find({ type: 'Text', text: /^Message from @Explore$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /long peer text/ })).toBeUndefined()
+  await ui.unmount()
+})
